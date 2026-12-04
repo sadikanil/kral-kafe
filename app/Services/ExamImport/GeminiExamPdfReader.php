@@ -138,7 +138,7 @@ class GeminiExamPdfReader implements ExamPdfReader
 
             throw ExamPdfReadException::forStatus($yanit->status(), match ($yanit->status()) {
                 404 => "Gemini modeli bulunamadı ({$model}). EXAM_AI_GEMINI_MODEL'i Vertex AI Model Garden'daki adla değiştirin.",
-                403 => 'Vertex AI erişimi reddedildi: projede Vertex AI API açık mı, hizmet hesabına "Vertex AI User" rolü verildi mi?',
+                403 => self::yasakNedeni($yanit),
                 429 => 'Gemini kotası doldu ya da servis yoğun; biraz sonra yeniden denenecek.',
                 default => 'Yapay zekâ servisi hata döndü (' . $yanit->status() . ')'
                     . (filled($yanit->json('error.message')) ? ': ' . mb_strimwidth((string) $yanit->json('error.message'), 0, 200, '…') : '.'),
@@ -166,6 +166,31 @@ class GeminiExamPdfReader implements ExamPdfReader
         }
 
         return $veri;
+    }
+
+    /**
+     * 403'un asil sebebi (4 Aralik 2026). Google'in cevabindaki ErrorInfo
+     * gerekcesi okunur; eskiden her 403 ayni genel cumleydi ve 17 Kasim'a
+     * kadar calisan kurulum durunca yonetici neye bakacagini bilemedi.
+     * Faturalandirma kapaninca (deneme suresi/kredisi biter) Vertex 403 doner;
+     * API ve rol ayarlari yerinde olsa da.
+     */
+    public static function yasakNedeni(\Illuminate\Http\Client\Response $yanit): string
+    {
+        $gerekce = collect((array) $yanit->json('error.details', []))->pluck('reason')->filter()->first();
+        $google = (string) $yanit->json('error.message', '');
+        $kucuk = mb_strtolower($google);
+
+        return match (true) {
+            $gerekce === 'BILLING_DISABLED' || str_contains($kucuk, 'billing') =>
+                'Google Cloud faturalandırması kapalı: deneme süresi ya da kredisi bitmiş olabilir. Google Cloud Console → Faturalandırma\'dan hesabı etkinleştirin (ücretli hesaba yükseltin), sonra "Devam et".',
+            $gerekce === 'SERVICE_DISABLED' || str_contains($kucuk, 'has not been used') || str_contains($kucuk, 'is disabled') =>
+                'Vertex AI API bu projede kapalı. Google Cloud Console → API\'ler ve Hizmetler\'den "Vertex AI API"yi etkinleştirin, sonra "Devam et".',
+            $gerekce === 'IAM_PERMISSION_DENIED' || str_contains($kucuk, 'aiplatform.') =>
+                'Hizmet hesabının Vertex AI izni yok: Google Cloud Console → IAM\'de hizmet hesabına "Vertex AI User" rolünü verin, sonra "Devam et".',
+            default => 'Vertex AI erişimi reddedildi'
+                . ($google !== '' ? ': ' . mb_strimwidth($google, 0, 200, '…') : '. Projede Vertex AI API açık mı, hizmet hesabına "Vertex AI User" rolü verildi mi?'),
+        };
     }
 
     /** Hizmet hesabi anahtariyla OAuth erisim jetonu (JWT bearer akisi). */

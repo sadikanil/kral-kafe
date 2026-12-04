@@ -205,6 +205,38 @@ class GeminiExamPdfReaderTest extends TestCase
         (new GeminiExamPdfReader)->readIndex('%PDF', []);
     }
 
+    /** 4 Aralik 2026: 403'un gerekcesi Google'in cevabindan; deneme kredisi bitince faturalandirma. */
+    public function test_a_forbidden_answer_names_the_real_cause(): void
+    {
+        $durumlar = [
+            ['BILLING_DISABLED', 'This API method requires billing to be enabled.', 'faturalandırması kapalı'],
+            ['SERVICE_DISABLED', 'Vertex AI API has not been used in project 1 before or it is disabled.', 'Vertex AI API bu projede kapalı'],
+            ['IAM_PERMISSION_DENIED', "Permission 'aiplatform.endpoints.predict' denied on resource.", '"Vertex AI User" rolünü verin'],
+            [null, 'Organization policy blocks this request.', 'Vertex AI erişimi reddedildi: Organization policy blocks this request.'],
+        ];
+
+        // Http::fake ust uste eklenir ve ilk eslesen kazanir: cevaplar sirayla.
+        $sira = Http::sequence();
+        foreach ($durumlar as [$gerekce, $mesaj]) {
+            $sira->push(['error' => ['code' => 403, 'message' => $mesaj, 'status' => 'PERMISSION_DENIED',
+                'details' => $gerekce ? [['@type' => 'type.googleapis.com/google.rpc.ErrorInfo', 'reason' => $gerekce]] : []]], 403);
+        }
+        Http::fake([
+            'oauth2.googleapis.com/*' => Http::response(['access_token' => 'erisim-jetonu', 'expires_in' => 3599]),
+            '*aiplatform.googleapis.com/*' => $sira,
+        ]);
+
+        foreach ($durumlar as [$gerekce, , $beklenen]) {
+            try {
+                (new GeminiExamPdfReader)->readIndex('%PDF', []);
+                $this->fail('Hata bekleniyordu');
+            } catch (ExamPdfReadException $e) {
+                $this->assertStringContainsString($beklenen, $e->getMessage(), (string) $gerekce);
+                $this->assertFalse($e->transient, 'yetki hatasi kendiliginden tekrar denenmez');
+            }
+        }
+    }
+
     public function test_a_cut_off_answer_is_a_readable_error(): void
     {
         $this->sahte($this->cevap(['name' => 'A'], 'MAX_TOKENS'));
